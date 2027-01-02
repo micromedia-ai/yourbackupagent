@@ -57,6 +57,14 @@ def gcloud(args):
     if pos[:2] == ["projects", "update"] and any(f.startswith(("--update-labels", "--clear-labels")) for f in flags):
         print("ERROR: (gcloud.projects.update) unrecognized arguments: (labels are alpha-only)", file=sys.stderr)
         return 2
+    if pos[:3] == ["run", "services", "list"]:
+        loc = {"cloud.googleapis.com/location": "europe-west1"}
+        print(json.dumps([{"metadata": {"name": "drill-app", "labels": loc}},
+                          {"metadata": {"name": "hello-fn", "labels": {**loc, "goog-managed-by": "cloudfunctions"}}}]))
+        return 0
+    if pos[:3] == ["artifacts", "repositories", "list"]:
+        print(json.dumps([{"name": f"projects/demo-drill/locations/europe-west1/repositories/{r}"} for r in ("drill-app", "gcf-artifacts")]))
+        return 0
     if pos[:2] == ["projects", "describe"]:
         if "projectNumber" in " ".join(flags):
             print("123456")
@@ -282,6 +290,13 @@ def route(method, url, data):
         return 200, {"buckets": [{"name": f"projects/{p}/buckets/{p}.firebasestorage.app"}]}
     if "firebasedatabase.googleapis.com" in url:
         return 200, {}
+    # Deleted users are gone until the next import, so a wipe ends after one page.
+    wiped = LOG.parent / ("wiped-" + (re.search(r"/projects/([^/:]+)", url) or [0, "none"])[1])
+    if "accounts:batchDelete" in url:
+        wiped.touch()
+        return 200, {}
+    if "accounts:batchGet" in url and wiped.exists():
+        return 200, {}
     if "accounts:batchGet" in url:
         return 200, {"users": USERS}
     if url.endswith("/config") and "identitytoolkit" in url and method == "GET":
@@ -289,12 +304,21 @@ def route(method, url, data):
                      "client": {"apiKey": "AIza-secret"}}
     if "accounts:batchCreate" in url:
         Path(LOG.parent / "batchCreate.json").write_text(json.dumps(data))
+        wiped.unlink(missing_ok=True)
         return 200, {}
     if "cloudresourcemanager.googleapis.com/v3/projects/" in url:
         if method == "PATCH":
             with open(LOG.parent / "labels.log", "a") as f:
                 f.write(json.dumps(data.get("labels", {}), sort_keys=True) + "\n")
+            # Like the real one: an empty map changes nothing. FAKE_LABELS_STICK
+            # also keeps labels that are only left out.
+            state = LOG.parent / "labels.state"
+            if data.get("labels") and os.environ.get("FAKE_LABELS_FILE"):
+                old = json.loads(state.read_text()) if state.exists() and os.environ.get("FAKE_LABELS_STICK") else {}
+                state.write_text(json.dumps({**old, **data["labels"]}))
             return 200, {"name": "operations/labels", "done": True}
+        if os.environ.get("FAKE_LABELS_FILE"):
+            return 200, {"labels": json.loads((LOG.parent / "labels.state").read_text())}
         return 200, {"labels": json.loads(os.environ.get("FAKE_LABELS", "{}"))}
     if "secretmanager" in url:
         return 200, {"secrets": [{"name": "projects/x/secrets/RESEND_API_KEY"}, {"name": "projects/x/secrets/EVM_RELAYER_KEY"}]}

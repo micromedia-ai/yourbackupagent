@@ -55,32 +55,16 @@ export function signIn(backupYml, secret) {
 
 const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
-// drillWorkflow({projectId, label, facts, signIn}) -> workflow text.
-export function drillWorkflow({ projectId, label, facts, signIn: si }) {
-  const { dir, web, hostingTarget, functions, only, apiPath } = facts;
-  const wd = (d) => (d && d !== '.' ? `\n        working-directory: ${d}` : '');
-  const fnDirs = functions.join(' ');
-  const steps = [];
-  steps.push(`      - name: Check the target is a drill project
+// Steps every drill workflow shares (servicedrill.js has the Cloud Run one).
+export const GUARD_STEP = `      - name: Check the target is a drill project
         run: |
           [[ "$PROJECT" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || { echo "::error::'$PROJECT' is not a project id"; exit 1; }
           case "$PROJECT" in
             "$PRODUCTION") echo "::error::$PROJECT is production"; exit 1 ;;
             *drill*) ;;
             *) echo "::error::$PROJECT must contain drill"; exit 1 ;;
-          esac
-
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Node 22 (+ GitHub Packages for private @plantagoai packages)
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          registry-url: 'https://npm.pkg.github.com'
-          scope: '@plantagoai'
-
-      - name: Authenticate to Google Cloud
+          esac`;
+export const signInSteps = (si) => `      - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v2
         with:
           # YourBackupAgent's account (CI_SA in backup-kit/backup.env): the
@@ -97,7 +81,40 @@ ${si.lines.map((l) => `          ${l}`).join('\n')}
             echo "::error::The backup service account cannot see $PROJECT. Start a rebuild drill from YourBackupAgent first (Restore… on a backup set)."; exit 1; }
           [ "$(jq -r '.["drill-of"] // ""' <<<"$labels")" = "$PRODUCTION" ] || { echo "::error::$PROJECT holds a restore of $(jq -r '.["drill-of"] // "nothing"' <<<"$labels"), not $PRODUCTION"; exit 1; }
           [ "$(jq -r '.["drill-data"] // ""' <<<"$labels")" = "passed" ] || { echo "::error::The data restore in $PROJECT did not pass"; exit 1; }
-          echo "restored backup: $(jq -r '.["drill-run"] // "-"' <<<"$labels")"
+          echo "restored backup: $(jq -r '.["drill-run"] // "-"' <<<"$labels")"`;
+export const TELL_STEP = `      - name: Tell YourBackupAgent how the site part ended
+        if: always()
+        env:
+          RESULT: \${{ steps.check.outcome == 'success' && 'passed' || 'failed' }}
+        run: |
+          TOKEN=$(gcloud auth print-access-token 2>/dev/null) || exit 0
+          u="https://cloudresourcemanager.googleapis.com/v3/projects/$PROJECT"
+          cur=$(curl -fsS -H "Authorization: Bearer $TOKEN" "$u") || { echo "::warning::could not read $PROJECT's labels"; exit 0; }
+          [ -n "$(jq -r '.labels["drill-of"] // empty' <<<"$cur")" ] || exit 0
+          # Through the API: gcloud sets project labels only in alpha.
+          l=$(jq -c --arg v "$RESULT" '{labels: ((.labels // {}) + {"drill-site": $v})}' <<<"$cur")
+          curl -fsS -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$u?updateMask=labels" -d "$l" >/dev/null \\
+            && echo "drill-site=$RESULT" || echo "::warning::could not set drill-site=$RESULT on $PROJECT"`;
+
+// drillWorkflow({projectId, label, facts, signIn}) -> workflow text.
+export function drillWorkflow({ projectId, label, facts, signIn: si }) {
+  const { dir, web, hostingTarget, functions, only, apiPath } = facts;
+  const wd = (d) => (d && d !== '.' ? `\n        working-directory: ${d}` : '');
+  const fnDirs = functions.join(' ');
+  const steps = [];
+  steps.push(`${GUARD_STEP}
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22 (+ GitHub Packages for private @plantagoai packages)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@plantagoai'
+
+${signInSteps(si)}
           gcloud services enable cloudfunctions.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \\
             run.googleapis.com eventarc.googleapis.com pubsub.googleapis.com cloudscheduler.googleapis.com \\
             cloudtasks.googleapis.com secretmanager.googleapis.com firebasehosting.googleapis.com \\
@@ -277,19 +294,7 @@ ${si.lines.map((l) => `          ${l}`).join('\n')}
           [ "$fail" = "0" ] && echo "REBUILD DRILL PASSED: $URL" || echo "::error::REBUILD DRILL FAILED"
           exit "$fail"
 
-      - name: Tell YourBackupAgent how the site part ended
-        if: always()
-        env:
-          RESULT: \${{ steps.check.outcome == 'success' && 'passed' || 'failed' }}
-        run: |
-          TOKEN=$(gcloud auth print-access-token 2>/dev/null) || exit 0
-          u="https://cloudresourcemanager.googleapis.com/v3/projects/$PROJECT"
-          cur=$(curl -fsS -H "Authorization: Bearer $TOKEN" "$u") || { echo "::warning::could not read $PROJECT's labels"; exit 0; }
-          [ -n "$(jq -r '.labels["drill-of"] // empty' <<<"$cur")" ] || exit 0
-          # Through the API: gcloud sets project labels only in alpha.
-          l=$(jq -c --arg v "$RESULT" '{labels: ((.labels // {}) + {"drill-site": $v})}' <<<"$cur")
-          curl -fsS -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$u?updateMask=labels" -d "$l" >/dev/null \\
-            && echo "drill-site=$RESULT" || echo "::warning::could not set drill-site=$RESULT on $PROJECT"`);
+${TELL_STEP}`);
 
   return `name: Rebuild drill
 

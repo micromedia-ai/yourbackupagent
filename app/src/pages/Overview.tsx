@@ -11,18 +11,21 @@ export const PROJECT_COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)
 
 export function DrillSlot() {
   const slot = useDoc<{ project: string; labels: Record<string, string>; refreshedAt: any }>('drill/slot');
+  const { rows: projects } = useProjects();
   const lock = useDoc<{ project: string; action: string; by: string; at: any; until: any }>('drill/lock');
   if (!slot) return null;
   const locked = lock && tsDate(lock.until) && (tsDate(lock.until) as Date) > new Date();
   const l = slot.labels || {};
   const of = l['drill-of'];
   const state = l['drill-data'];
+  // A Cloud Run drill is private: only a Hosting site has an address to open.
+  const web = (projects || []).find((p) => p.projectId === of)?.parts?.includes('web') !== false;
   return (
     <div className="slot">
       <span className="label">Drill project</span> <code>{slot.project}</code>{' '}
       {!of ? <Pill tone="ok">free</Pill> : state === 'running' ? <Pill tone="warn">busy: drill of {of} running</Pill>
         : <Pill tone={state === 'passed' ? 'info' : 'bad'}>holds a drill of {of} ({state || 'unknown'}{l['drill-site'] ? `, site ${l['drill-site']}` : ''})</Pill>}
-      {of && state !== 'running' && l['drill-site'] === 'passed' && <> <a id="drill-site-link" href={`https://${slot.project}.web.app`} target="_blank" rel="noopener noreferrer">Open the rebuilt site ↗</a></>}
+      {of && state !== 'running' && l['drill-site'] === 'passed' && web && <> <a id="drill-site-link" href={`https://${slot.project}.web.app`} target="_blank" rel="noopener noreferrer">Open the rebuilt site ↗</a></>}
       {locked && <> <Pill tone="warn">busy: {lock!.action} of {lock!.project}, started {ago(tsDate(lock!.at))} by {lock!.by}</Pill></>}
       <span className="muted small"> · checked {ago(tsDate(slot.refreshedAt))}</span>
     </div>

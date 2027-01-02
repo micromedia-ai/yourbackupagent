@@ -21,6 +21,7 @@ import { canDelete, health, pausedHealth, prunePlan, sizeParts, RUN_ID } from '.
 import { lockBlocks, endsLock, LOCK_HOURS } from './lib/drilllock.js';
 import { firebaseProject, pickDeploySecret, kitFiles, setupCommands, TEMPLATE_PATHS, KIT_REPO } from './lib/protect.js';
 import { readSiteFacts, drillWorkflow, signIn } from './lib/drill.js';
+import { serviceFacts, serviceWorkflow } from './lib/servicedrill.js';
 import { detectParts, effectiveParts, parsePartsSetting, validHealthPath } from './lib/parts.js';
 import { sendMail } from './lib/mail.js';
 import { createOAuth, OAuthError, resourceMetadata, authServerMetadata, resourceUrl } from './lib/oauth.js';
@@ -158,7 +159,7 @@ async function refreshProject(gh, repo, s = null) {
   // A display name set in the app wins over PROJECT_LABEL (setLabel).
   const named = ((await db.doc('config/names').get()).data() || {})[p.projectId];
   batch.set(ref, {
-    ...rest, envText, health: h, paused, errors, siteDrill, envLabel: rest.label, label: named || rest.label, labelInApp: Boolean(named),
+    ...rest, envText, health: h, paused, errors, siteDrill, canSiteDrill: !detected || detected.parts.some((x) => x === 'web' || x === 'service'), envLabel: rest.label, label: named || rest.label, labelInApp: Boolean(named),
     parts: eff.parts, partsManual: eff.manual, detectedParts: detected ? detected.parts : null, partsWhy: detected ? detected.why : null,
     refreshedAt: FieldValue.serverTimestamp(),
     totals: { sets: sets.length, inProject: projectSetsOnly.length, inVault: (inVault || []).length, bytes: totalBytes, storeBytes: storeTotal, parts, watchTotalGB },
@@ -598,7 +599,7 @@ export const protect = onCall(opts, async (req) => {
     // The site part of rebuild drills, made from the repo's firebase.json
     // (onboarding switches its sign-in to Workload Identity with backup.yml's).
     const drill = await siteDrillFile(gh, repo, projectId, label || projectId, files.find((f) => f.path === '.github/workflows/backup.yml')?.content || '', secret);
-    if (drill) files.push(drill);
+    if (drill) files.push({ path: drill.path, content: drill.content });
     const pr = await gh.pullRequest(repo, {
       branch: 'yourbackupagent/protect', message: `Back up ${projectId} with YourBackupAgent ${kitRef}`,
       title: `Backups with YourBackupAgent (${projectId})`,
@@ -818,7 +819,8 @@ function protectBody(repo, projectId, kitRef, secret, existing, drill) {
     '- `backup-kit/backup.sh`: runs the kit version pinned in `backup-kit/backup.env`',
     existing ? '- `backup-kit/backup.env` already exists and is left as it is' : '- `backup-kit/backup.env`: this project\'s settings (names only, no secrets). Check `CI_SA` and the bucket names.',
     `- \`.github/workflows/backup.yml\`: back up at 02:00 UTC every day, restore drill on Sundays (signs in to Google ${secret ? `with the secret \`${secret}\`` : 'with the set-up below'})`,
-    drill ? `- \`.github/workflows/${DRILL_FILE}\`: the site part of rebuild drills, made from this repo's \`firebase.json\`: builds the site from main and deploys it into the drill project (keys empty, scheduled jobs paused), then checks it answers. Never touches \`${projectId}\`.` : `- \`.github/workflows/${DRILL_FILE}\` already exists and is left as it is`,
+    drill && drill.kind === 'service' ? `- \`.github/workflows/${DRILL_FILE}\`: the service part of rebuild drills, made from this repo's \`Dockerfile\`: builds the container from main and starts it in the drill project on the restored data. Most services need settings to start: add \`backup-kit/drill-service.sh\` (YourBackupAgent's README says how) and \`HEALTH_PATH\`. Never touches \`${projectId}\`.`
+      : drill ? `- \`.github/workflows/${DRILL_FILE}\`: the site part of rebuild drills, made from this repo's \`firebase.json\`: builds the site from main and deploys it into the drill project (keys empty, scheduled jobs paused), then checks it answers. Never touches \`${projectId}\`.` : `- \`.github/workflows/${DRILL_FILE}\` already exists and is left as it is, or there is no Hosting site or Dockerfile to drill`,
     '',
     'Before merging: press **Set it up here** on the Protect page of the YourBackupAgent Manager (or run `./onboard.sh ' + repo + '` from a checkout of micromedia-ai/yourbackupagent). It sets up the buckets, protection and keyless GitHub sign-in, and takes the first backup. Otherwise the first nightly backup fails.',
     '',
@@ -827,7 +829,8 @@ function protectBody(repo, projectId, kitRef, secret, existing, drill) {
 }
 
 // The site part of rebuild drills for a repo without one, made from its
-// firebase.json; null when it has one already or no firebase.json.
+// firebase.json (a Hosting site) or its Dockerfile (Cloud Run); null when it
+// has one already or neither.
 const DRILL_FILE = 'rebuild-drill.yml';
 // With update, a file the app made earlier ("Made by YourBackupAgent") is
 // remade with the current checks; a hand-written one is left alone.
@@ -836,9 +839,13 @@ async function siteDrillFile(gh, repo, projectId, label, backupYml, secret, upda
   const cur = await gh.fileText(repo, `.github/workflows/${DRILL_FILE}`);
   if (cur && !(update && cur.text.includes(MADE_BY))) return null;
   const facts = await readSiteFacts((pth, ref) => gh.fileText(repo, pth, ref));
-  // Nothing to bring up without a Hosting site.
-  if (!facts || !facts.only.some((o) => o.startsWith('hosting'))) return null;
-  return { path: `.github/workflows/${DRILL_FILE}`, content: drillWorkflow({ projectId, label, facts, signIn: signIn(backupYml, secret) }) };
+  const path = `.github/workflows/${DRILL_FILE}`;
+  const si = signIn(backupYml, secret);
+  if (facts && facts.only.some((o) => o.startsWith('hosting'))) return { path, content: drillWorkflow({ projectId, label, facts, signIn: si }), from: '`firebase.json`', kind: 'site' };
+  const root = await gh.fileText(repo, 'firebase.json');
+  const fb = root || await gh.fileText(repo, 'app/firebase.json');
+  const service = serviceFacts(await gh.paths(repo), fb ? fb.text : '', root || !fb ? '.' : 'app');
+  return service && { path, content: serviceWorkflow({ projectId, label, facts: service, signIn: si }), from: '`Dockerfile`', kind: 'service' };
 }
 
 // A pull request adding the site part of rebuild drills to a protected
@@ -853,13 +860,15 @@ export const addSiteDrill = onCall(opts, async (req) => {
     const secret = /secrets\.([A-Z0-9_]+)/.exec(backupYml)?.[1] || '';
     const update = Boolean((req.data || {}).update);
     const file = await siteDrillFile(gh, p.repo, p.projectId, p.label || p.projectId, backupYml, secret, update);
-    if (!file) throw new Error(update ? `${p.repo}'s .github/workflows/${DRILL_FILE} was not made by YourBackupAgent (or there is no firebase.json); edit it by hand` : `${p.repo} already has .github/workflows/${DRILL_FILE}, or no firebase.json`);
+    if (!file) throw new Error(update ? `${p.repo}'s .github/workflows/${DRILL_FILE} was not made by YourBackupAgent (or the repo has no Hosting site or Dockerfile); edit it by hand` : `${p.repo} already has .github/workflows/${DRILL_FILE}, or has neither a Firebase Hosting site nor a Dockerfile to drill`);
+    const { from, kind, ...change } = file;
+    const service = kind === 'service';
     if (update) {
       const pr = await gh.pullRequest(p.repo, {
         branch: 'yourbackupagent/site-drill-update', message: 'Backups: rebuild drill with the current checks',
         title: 'Backups: rebuild drill with the current checks',
-        body: `Remakes \`.github/workflows/${DRILL_FILE}\` from this repo's \`firebase.json\` with YourBackupAgent's current checks: the drill reads \`DRILL_PARTS\` and \`HEALTH_PATH\` from \`backup-kit/backup.env\`, and the api part requires every function production runs (except extensions) to be active in the drill. Hand edits to the old file are replaced; compare before merging.\n\nOpened from the YourBackupAgent Manager by ${by}.`,
-        files: [file],
+        body: `Remakes \`.github/workflows/${DRILL_FILE}\` from this repo's ${from} with YourBackupAgent's current checks: ${service ? 'the drill starts the container on the restored data and checks `HEALTH_PATH`, then `backup-kit/drill-service.sh` when there is one' : 'the drill reads `DRILL_PARTS` and `HEALTH_PATH` from `backup-kit/backup.env`, and the api part requires every function production runs (except extensions) to be active in the drill'}. Hand edits to the old file are replaced; compare before merging.\n\nOpened from the YourBackupAgent Manager by ${by}.`,
+        files: [change],
       });
       await logEnd(ref, 'succeeded', `pull request #${pr.number} (takes effect when merged)`, { link: pr.html_url });
       return { pr: pr.html_url };
@@ -867,8 +876,8 @@ export const addSiteDrill = onCall(opts, async (req) => {
     const pr = await gh.pullRequest(p.repo, {
       branch: 'yourbackupagent/site-drill', message: 'Backups: rebuild drills deploy the site too',
       title: 'Backups: rebuild drills deploy the site too',
-      body: `Adds \`.github/workflows/${DRILL_FILE}\`, made from this repo's \`firebase.json\`. A YourBackupAgent rebuild drill (Restore… on a backup set) then builds the site from main and deploys it into the drill project after restoring the data (keys empty, scheduled jobs paused) and checks it answers. It never touches \`${p.projectId}\`. Until this is merged, rebuild drills of ${p.label || p.projectId} restore data only.\n\nOpened from the YourBackupAgent Manager by ${by}.`,
-      files: [file],
+      body: `Adds \`.github/workflows/${DRILL_FILE}\`, made from this repo's ${from}. A YourBackupAgent rebuild drill (Restore… on a backup set) then ${service ? 'builds the container from main and starts it in the drill project on the restored data (private, no production secrets), and checks it answers. Most services need settings to start: add \`backup-kit/drill-service.sh\` (the comment at the top of the workflow and YourBackupAgent\'s README say how), and set \`HEALTH_PATH\` in \`backup-kit/backup.env\`. The drill' : 'builds the site from main and deploys it into the drill project after restoring the data (keys empty, scheduled jobs paused) and checks it answers. It'} never touches \`${p.projectId}\`. Until this is merged, rebuild drills of ${p.label || p.projectId} restore data only.\n\nOpened from the YourBackupAgent Manager by ${by}.`,
+      files: [change],
     });
     await logEnd(ref, 'succeeded', `pull request #${pr.number} (takes effect when merged)`, { link: pr.html_url });
     return { pr: pr.html_url };

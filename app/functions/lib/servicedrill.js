@@ -148,7 +148,8 @@ ${signInSteps(si)}
       - name: Check the rebuilt service
         id: check
         run: |
-          set -uo pipefail
+          # GitHub runs steps with -e: off here, so that a refused try is tried again.
+          set +e -uo pipefail
           HEALTH=$(sed -n 's/^HEALTH_PATH=//p' backup-kit/backup.env | tail -1 | tr -d \\"\\')
           [[ "\${HEALTH:-/}" =~ ^/[A-Za-z0-9._/-]*$ ]] || { echo "::error::HEALTH_PATH must be a path such as /health"; exit 1; }
           SERVICE_URL=$(gcloud run services describe drill-app --region "$REGION" --project "$PROJECT" --format='value(status.url)')

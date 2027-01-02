@@ -1773,7 +1773,7 @@ cmd_rebuild() {
     say "  Start it: https://github.com/$REPO/actions/workflows/$DRILL_WORKFLOW -> Run workflow (project $DRILL_PROJECT, run $id)"
   fi
   say "  Watch:  https://github.com/$REPO/actions/workflows/$DRILL_WORKFLOW"
-  say "  Then look at it (a Hosting site is at https://$DRILL_PROJECT.web.app) and wipe it: backup-kit/backup.sh cleanup --drill"
+  say "  When it has ended (its log names the address of a Hosting site), wipe it: backup-kit/backup.sh cleanup --drill"
 }
 
 cmd_cleanup() {

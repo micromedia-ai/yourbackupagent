@@ -41,6 +41,7 @@ owned by the user dagangilat".
 | `storage/<bucket>/` | Every file of the Firebase Storage bucket(s) |
 | `storage/<bucket>.index.json` | Instead of `storage/<bucket>/` when `STORAGE_MODE=changed`: every file of that night and where its copy is in the shared store |
 | `auth/users.json`, `auth/hash-config.json` | Every Auth user (uid, email, providers, custom claims, password hashes) and the project's password hash key |
+| (no `auth/`) | With `AUTH_USERS=none`, for a project that does not use Firebase Auth |
 | `rtdb/<instance>.json` | Realtime Database contents, when there is one |
 | `config/*.json` | Deployed rules, indexes, database settings, Auth settings and providers, Hosting sites and domains, web apps, functions, scheduled jobs, secret **names**, KMS key names, buckets, IAM, enabled APIs |
 | `manifest.json` | Written last: status, each step, and the counts the restore is checked against |

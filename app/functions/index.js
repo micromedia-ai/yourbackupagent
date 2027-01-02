@@ -218,10 +218,17 @@ async function refreshArchives(s) {
 async function refreshAll(token) {
   const gh = github(token);
   const s = await settings();
-  const [out, archives] = await Promise.all([
-    Promise.all(s.repos.map((repo) => refreshProject(gh, repo, s).catch((e) => ({ repo, error: e.message })))),
-    refreshArchives(s).catch((e) => ({ error: e.message })),
-  ]);
+  // Two projects at a time: all at once adds up in memory as projects grow.
+  const out = new Array(s.repos.length);
+  let n = 0;
+  const worker = async () => {
+    while (n < s.repos.length) {
+      const i = n++;
+      out[i] = await refreshProject(gh, s.repos[i], s).catch((e) => ({ repo: s.repos[i], error: e.message }));
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  const archives = await refreshArchives(s).catch((e) => ({ error: e.message }));
   if (archives.error || (archives.errors && archives.errors.length)) out.push({ repo: 'archives', error: archives.error, errors: archives.errors || [] });
   const drill = out.find((o) => o.protected);
   if (drill) {

@@ -157,10 +157,18 @@ expect "the wipe clears the last drill's Auth blocking functions" 'grep -q "bloc
 expect "rebuild labels the drill project as passed through the API" '[ "$(tail -n 1 "$T/labels.log" | jq -r "[.\"drill-of\", .\"drill-data\", .\"drill-run\"] | join(\",\")")" = "demo-app,passed,$(tr A-Z a-z <<<"$ID")" ]' "$T/labels.log"
 expect "rebuild never reads or changes production" '! grep -E "projects/demo-app/|--project[= ]demo-app( |$)|gs://demo-app" "$T/calls.log" | grep -q .' "$T/calls.log"
 expect "rebuild wiped the drill and took old CI owners away" 'grep -q "remove-iam-policy-binding demo-drill --member=serviceAccount:old-ci@other.iam.gserviceaccount.com" "$T/calls.log"'
+expect "the wipe deletes the drill's Cloud Run service and image, not a function's" 'grep -q "run services delete drill-app --region europe-west1 --project demo-drill" "$T/calls.log" && grep -q "artifacts repositories delete drill-app --location europe-west1 --project demo-drill" "$T/calls.log" && ! grep -Eq "delete (hello-fn|gcf-artifacts)" "$T/calls.log"' "$T/calls.log"
+expect "the wipe takes back who may act as the drill's service account" 'grep -q "serviceAccounts/drill-app@demo-drill.iam.gserviceaccount.com:setIamPolicy" "$T/calls.log"' "$T/calls.log"
 expect "the wipe keeps the manager app's drill runner as owner" '! grep -q "remove-iam-policy-binding demo-drill --member=serviceAccount:kit-runner@" "$T/calls.log"'
 expect "users imported with the hash key" '[ "$(jq -c "[.hashAlgorithm, (.users | length)]" "$T/batchCreate.json")" = "[\"SCRYPT\",3]" ]'
 expect "media restored into the drill's default bucket" '[ -f "$T/gcs/demo-drill.firebasestorage.app/products/a.webp" ]'
 expect "placeholder secrets from the inventory, KMS key created" 'grep -q "secrets create RESEND_API_KEY --project demo-drill" "$T/calls.log" && grep -q "kms keys create user-wallets" "$T/calls.log"'
+
+for stick in "" 1; do
+  printf '{"firebase":"enabled","drill-of":"demo-app","drill-site":"passed"}' >"$T/labels.state"
+  FAKE_LABELS_FILE=1 FAKE_LABELS_STICK="$stick" LABEL_WAIT=0 bk cleanup --drill --yes
+  expect "cleanup --drill clears the drill labels and keeps the others${stick:+ (when left-out labels stay)}" '[ $? -eq 0 ] && [ "$(jq -r "[.firebase, .\"drill-of\" // \"\", .\"drill-site\" // \"\"] | join(\",\")" "$T/labels.state")" = "enabled,," ]' "$T/labels.state"
+done
 
 # --- prune / delete: the newest KEEP_MIN_SETS good sets are always kept --------------------------
 R="$T/gcs/demo-app-backups/runs"

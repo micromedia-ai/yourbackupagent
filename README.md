@@ -125,6 +125,16 @@ Either runs every step below in order and can run again. By hand:
    `HEALTH_PATH` in `backup.env`; the api part requires every function
    production runs to be active in the drill. "Update site drill" remakes an
    app-made workflow with the current checks.
+   A repo without a Hosting site but with a `Dockerfile` gets a Cloud Run
+   drill (`app/functions/lib/servicedrill.js`): it builds the container from
+   main and starts it in the drill project on the restored data, private, one
+   instance, under its own account. Settings and checks come from an optional
+   `backup-kit/drill-service.sh`, called with `PROJECT`, `REGION`, `DRILL_TMP`:
+   `env` writes the container's environment to `$DRILL_ENV_FILE` (a JSON object
+   of strings: throwaway keys, and nothing that can send, charge or publish);
+   `check` asks the copy at `$SERVICE_URL` for real data, with the header
+   `X-Serverless-Authorization: Bearer $ID_TOKEN`, and prints ids and counts
+   only. `cleanup --drill` of kit v1.10 or later removes the service.
 4. Run the one-time setup below as a project owner, then a rebuild drill.
 
 ## One-time setup (copy-paste)

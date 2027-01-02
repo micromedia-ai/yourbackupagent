@@ -13,6 +13,9 @@ export const PARTS = ['data', 'web', 'api', 'service', 'mobile'];
 // Folders that are not the live product.
 const SKIP = /(^|\/)(archive|archived|examples?|tests?|__tests__|node_modules|vendor|third_party|\.github)\//;
 
+// Dockerfiles of the live product.
+export const liveDockerfiles = (paths) => (paths || []).filter((p) => !SKIP.test(`${p}/`) && /(^|\/)Dockerfile$/.test(p));
+
 // detectParts(paths, firebaseJsonText) -> {parts, why}
 //   paths: every file and folder path in the repo (git tree, recursive).
 export function detectParts(paths, fbText) {
@@ -23,7 +26,7 @@ export function detectParts(paths, fbText) {
   try { fb = fbText ? JSON.parse(fbText) : {}; } catch { fb = {}; }
   if (fb.hosting) why.web = 'firebase.json has hosting';
   if (fb.functions) why.api = 'firebase.json has functions';
-  const docker = has(/(^|\/)Dockerfile$/);
+  const docker = liveDockerfiles(paths);
   if (docker.length) why.service = docker.slice(0, 3).join(', ');
   const ios = has(/(^|\/)(GoogleService-Info\.plist|[^/]+\.xcodeproj)$/);
   const android = has(/(^|\/)google-services\.json$/);

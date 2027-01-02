@@ -1540,11 +1540,26 @@ cleanup_here() {
 dapi() { vapi "$1" "$2" "${3:-}" "$DRILL_PROJECT"; }
 
 # drill_labels '<json object>' | clear: merge labels into the drill project's
-# labels (or remove them all). Through the API: gcloud only has this in alpha.
+# labels (or remove the drill's own, drill-*). Through the API: gcloud only has
+# this in alpha. Sending an empty map left every label in place, so a clear
+# keeps the others, looks again, and blanks what is still there (readers treat
+# an empty label as none).
 drill_labels() {
-  local url="https://cloudresourcemanager.googleapis.com/v3/projects/$DRILL_PROJECT" cur new
+  local url="https://cloudresourcemanager.googleapis.com/v3/projects/$DRILL_PROJECT" cur new i
   if [ "$1" = "clear" ]; then
-    new='{}'
+    cur="$(dapi GET "$url" 2>/dev/null | jq -c '.labels // {}')" || cur=""
+    [ -n "$cur" ] || return 1
+    jq -e 'any(keys[]; startswith("drill-"))' <<<"$cur" >/dev/null || return 0
+    new="$(jq -c 'with_entries(select(.key | startswith("drill-") | not))' <<<"$cur")"
+    change vault PATCH "$url?updateMask=labels" "{\"labels\":$new}" "$DRILL_PROJECT" >/dev/null || return 1
+    [ "$DRY_RUN" = "1" ] && return 0
+    for i in 1 2 3; do
+      cur="$(dapi GET "$url" 2>/dev/null | jq -c '.labels // {}')" || cur=""
+      [ -n "$cur" ] && ! jq -e 'any(to_entries[]; (.key | startswith("drill-")) and .value != "")' <<<"$cur" >/dev/null && return 0
+      [ "$i" = "3" ] || sleep "${LABEL_WAIT:-3}"
+    done
+    [ -n "$cur" ] || return 1
+    new="$(jq -c 'with_entries(if (.key | startswith("drill-")) then .value = "" else . end)' <<<"$cur")"
   else
     cur="$(dapi GET "$url" 2>/dev/null | jq -c '.labels // {}')" || cur=""
     [ -n "$cur" ] || cur='{}'
@@ -1594,6 +1609,21 @@ wipe_drill() {
   # fails with auth/internal-error. The next deploy registers its own.
   change vault PATCH "https://identitytoolkit.googleapis.com/admin/v2/projects/$DRILL_PROJECT/config?updateMask=blockingFunctions" \
     '{"blockingFunctions":{}}' "$DRILL_PROJECT" >/dev/null 2>&1 || warn "could not clear Auth blocking functions in $DRILL_PROJECT"
+  # The container of a Cloud Run drill, in whatever region it ran (functions
+  # are Cloud Run services too, but go with their function), its image, and who
+  # may act as its account: the next drill gives that to its own repository.
+  while read -r f rg; do
+    [ -n "$f" ] && { rrun "${GV[@]}" run services delete "$f" --region "$rg" --project "$DRILL_PROJECT" --quiet </dev/null || warn "could not delete the Cloud Run service $f"; }
+  done < <("${GV[@]}" run services list --project "$DRILL_PROJECT" --format=json --quiet </dev/null 2>/dev/null \
+    | jq -r '.[]? | select((.metadata.labels // {})["goog-managed-by"] != "cloudfunctions") | "\(.metadata.name) \(.metadata.labels["cloud.googleapis.com/location"] // "")"')
+  while read -r f rg; do
+    [ -n "$f" ] && { rrun "${GV[@]}" artifacts repositories delete "$f" --location "$rg" --project "$DRILL_PROJECT" --quiet </dev/null || warn "could not delete the image repository $f"; }
+  done < <("${GV[@]}" artifacts repositories list --location=all --project "$DRILL_PROJECT" --format=json --quiet </dev/null 2>/dev/null \
+    | jq -r '.[]? | .name | split("/") | select(.[5] == "drill-app") | "\(.[5]) \(.[3])"')
+  sa="https://iam.googleapis.com/v1/projects/$DRILL_PROJECT/serviceAccounts/drill-app@$DRILL_PROJECT.iam.gserviceaccount.com"
+  if dapi GET "$sa" >/dev/null 2>&1; then
+    change vault POST "$sa:setIamPolicy" '{"policy":{"bindings":[]}}' "$DRILL_PROJECT" >/dev/null || warn "could not take back access to the drill's service account"
+  fi
   for rg in $REGIONS us-central1; do
     for j in $(dapi GET "https://cloudscheduler.googleapis.com/v1/projects/$DRILL_PROJECT/locations/$rg/jobs" 2>/dev/null | jq -r '.jobs[]?.name'); do
       change vault DELETE "https://cloudscheduler.googleapis.com/v1/$j" "" "$DRILL_PROJECT" >/dev/null || true
@@ -1743,7 +1773,7 @@ cmd_rebuild() {
     say "  Start it: https://github.com/$REPO/actions/workflows/$DRILL_WORKFLOW -> Run workflow (project $DRILL_PROJECT, run $id)"
   fi
   say "  Watch:  https://github.com/$REPO/actions/workflows/$DRILL_WORKFLOW"
-  say "  Then open https://$DRILL_PROJECT.web.app, and wipe it: backup-kit/backup.sh cleanup --drill"
+  say "  Then look at it (a Hosting site is at https://$DRILL_PROJECT.web.app) and wipe it: backup-kit/backup.sh cleanup --drill"
 }
 
 cmd_cleanup() {

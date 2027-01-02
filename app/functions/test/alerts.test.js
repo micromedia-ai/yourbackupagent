@@ -43,6 +43,19 @@ test('emails: subjects, links, no raw html injection', () => {
   assert.match(welcomeEmail('a@b.c', 'd@e.f', 'https://app').text, /Sign in as a@b.c/);
 });
 
+test('drill email: restored data with the site part still running is not "passed", and links to no site', () => {
+  const detail = '  DATA RESTORE PASSED\n  Started "Rebuild drill" in o/r.\n  Watch:  https://github.com/o/r/actions/workflows/rebuild-drill.yml\n  Then look at it (a Hosting site is at https://my-drill.web.app) and wipe it: backup-kit/backup.sh cleanup --drill';
+  const line = { action: 'rebuild drill', project: 'a', by: 'x', runIds: ['20261024T020000Z'], detail };
+  const d = drillEmail({ passed: true, line }, 'A', 'https://app');
+  assert.equal(d.subject, 'Backup restored, site check still running: A');
+  assert.match(d.html, /href="https:\/\/github\.com\/o\/r\/actions\/workflows\/rebuild-drill\.yml"/);
+  assert.doesNotMatch(d.html + d.text, /web\.app|passed/i);
+  // The end of the GitHub run, and a data-only drill, are results.
+  assert.equal(drillEmail({ passed: true, line: { action: 'rebuild drill deploy', project: 'a', detail: 'Rebuild drill #2' } }, 'A', 'https://app').subject, 'Rebuild drill passed: A');
+  assert.equal(drillEmail({ passed: true, line: { ...line, detail: 'Data-only drill done.' } }, 'A', 'https://app').subject, 'Rebuild drill passed: A');
+  assert.match(drillEmail({ passed: false, line }, 'A', 'https://app').subject, /FAILED/);
+});
+
 test('setup is one command per repository', () => {
   const c = setupCommands('dagangilat/x');
   assert.equal(c.length, 2);

@@ -77,8 +77,23 @@ export function healthEmail(events, appUrl) {
   return { subject, html, text: strip(`${subject}\n\n${rows.join('\n\n').replace(/<br>/g, '\n')}\n\n${appUrl}`) };
 }
 
+// The kit restores the data, then starts the site part on GitHub and ends. That
+// is not a passed drill yet: the address of that workflow, or null.
+const siteStarted = (l) => (l.action === 'rebuild drill' && /Started "Rebuild drill" in /.test(l.detail || '')
+  ? (l.detail.match(/Watch:\s+(https:\/\/github\.com\/[\w./-]+)/) || [null, 'https://github.com'])[1] : null);
+
 export function drillEmail(d, label, appUrl) {
   const l = d.line;
+  const watch = d.passed ? siteStarted(l) : null;
+  if (watch) {
+    const subject = `Backup restored, site check still running: ${label || l.project}`;
+    const rows = [
+      `${pill('ok', 'data restored')} <b>${esc(l.action)}</b> of <code>${esc(l.project || '')}</code>${l.runIds && l.runIds[0] ? ` from set <code>${esc(l.runIds[0])}</code>` : ''}`,
+      'The restored data matches the backup. GitHub is now starting the site or service on it and checking it. The result comes in another email, after the dashboard\'s next refresh.',
+    ];
+    const html = layout({ title: subject, intro: `Started by ${esc(l.by || 'someone')}.`, rows, button: { href: watch, text: 'Watch the check' } });
+    return { subject, html, text: strip(`${subject}\n\n${rows.join('\n\n')}\n\n${watch}`) };
+  }
   const subject = `Rebuild drill ${d.passed ? 'passed' : 'FAILED'}: ${label || l.project}`;
   const rows = [
     `${pill(d.passed ? 'ok' : 'bad', d.passed ? 'passed' : 'failed')} <b>${esc(l.action)}</b> of <code>${esc(l.project || '')}</code>${l.runIds && l.runIds[0] ? ` from set <code>${esc(l.runIds[0])}</code>` : ''}`,

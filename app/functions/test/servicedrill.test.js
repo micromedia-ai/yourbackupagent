@@ -25,17 +25,18 @@ case "$tool $*" in
   *"service-accounts describe"*|*"repositories describe"*) exit 1 ;;
   *"print-access-token"*) echo token ;;
   *"services describe"*) echo https://drill-app.example ;;
-  *generateIdToken*) echo '{"token":"idt"}' ;;
+  *generateIdToken*) [ -f "$T/asked" ] || { touch "$T/asked"; exit 22; }; echo '{"token":"idt"}' ;;
   curl*https://drill-app.example*) n=$(cat "$T/n" 2>/dev/null || echo 0); echo $((n+1)) > "$T/n"; [ "$n" = 0 ] && printf 403 || printf "$CODE" ;;
 esac
 `;
+// -e: how GitHub runs a step that names no shell.
 function bash(code, { env = {}, hook, backupEnv = 'REGIONS="europe-west1 us-east1"\nHEALTH_PATH=/health\nCI_SA=ci@shop.iam.gserviceaccount.com\n' } = {}) {
   const T = mkdtempSync(join(tmpdir(), 'drill-'));
   mkdirSync(join(T, 'bin')); mkdirSync(join(T, 'backup-kit'));
   for (const t of ['gcloud', 'docker', 'curl', 'sleep']) { writeFileSync(join(T, 'bin', t), FAKE); chmodSync(join(T, 'bin', t), 0o755); }
   writeFileSync(join(T, 'backup-kit/backup.env'), backupEnv);
   if (hook) writeFileSync(join(T, 'backup-kit/drill-service.sh'), hook);
-  const r = spawnSync('bash', ['-c', code], { cwd: T, encoding: 'utf8', env: { PATH: `${T}/bin:${process.env.PATH}`, T, HOOK: 'backup-kit/drill-service.sh', PROJECT: 'my-drill', PRODUCTION: 'shop-prod', GITHUB_ENV: `${T}/genv`, GITHUB_STEP_SUMMARY: `${T}/sum`, GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1', CODE: '200', ...env } });
+  const r = spawnSync('bash', ['-e', '-c', code], { cwd: T, encoding: 'utf8', env: { PATH: `${T}/bin:${process.env.PATH}`, T, HOOK: 'backup-kit/drill-service.sh', PROJECT: 'my-drill', PRODUCTION: 'shop-prod', GITHUB_ENV: `${T}/genv`, GITHUB_STEP_SUMMARY: `${T}/sum`, GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1', CODE: '200', ...env } });
   const read = (f) => (existsSync(join(T, f)) ? readFileSync(join(T, f), 'utf8') : '');
   const out = { status: r.status, out: r.stdout + r.stderr, calls: read('calls'), genv: read('genv') };
   rmSync(T, { recursive: true });

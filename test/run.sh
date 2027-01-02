@@ -272,6 +272,22 @@ expect "cleanup --drill empties the drill bucket without listing file names" '[ 
 printf 'STORAGE_MODE=some\n' >>"$T/ch.env"; chk status
 expect "a wrong STORAGE_MODE is refused" '[ $? -ne 0 ] && grep -q "STORAGE_MODE must be full or changed" "$T/out"' "$T/out"
 
+# --- a project without Firebase Auth, files in its own bucket ---------------------------------
+{ grep -v -E '^(BACKUP_BUCKET|OFFSITE_BUCKET)=' "$T/backup.env"; printf 'BACKUP_BUCKET=na-backups\nOFFSITE_BUCKET=na-vault\nSTORAGE_MODE=changed\nSTORAGE_BUCKETS=demo-app-blobs\nAUTH_USERS=none\nRTDB=none\n'; } >"$T/na.env"
+mkdir -p "$T/gcs/na-backups" "$T/gcs/na-vault" "$T/gcs/demo-app-blobs/blobs"; echo one >"$T/gcs/demo-app-blobs/blobs/aa"
+nak() { BACKUP_ENV="$T/na.env" bk "$@"; }
+: >"$T/calls.log"; nak setup --yes
+expect "AUTH_USERS=none: setup leaves out the Auth role, reads the named bucket" '[ $? -eq 0 ] && ! grep -q "roles/firebaseauth.admin" "$T/calls.log" && grep -q "add-iam-policy-binding gs://demo-app-blobs .*objectViewer" "$T/calls.log"' "$T/calls.log"
+: >"$T/calls.log"; FAKE_FAIL='accounts:batchGet' nak run --yes
+expect "AUTH_USERS=none: a run succeeds without asking Auth anything" '[ $? -eq 0 ] && ! grep -q "identitytoolkit" "$T/calls.log" && [ "$(jq -c "[.status, .steps.auth, .auth]" "$T"/gcs/na-backups/runs/*/manifest.json)" = "[\"succeeded\",\"not used\",null]" ]' "$T/out"
+nak check; expect "AUTH_USERS=none: check passes" '[ $? -eq 0 ]' "$T/out"
+nak status; expect "AUTH_USERS=none: status says so" '[ $? -eq 0 ] && grep -q "Auth users: not used" "$T/out"' "$T/out"
+nak drill --here --yes; expect "AUTH_USERS=none: drill --here passes" '[ $? -eq 0 ] && grep -q "DRILL PASSED" "$T/out"' "$T/out"
+: >"$T/calls.log"; nak rebuild --data-only --yes --replace
+expect "a bucket made for a restore is private and in the database's region group" '[ $? -eq 0 ] && grep "storage buckets create gs://demo-drill-demo-app-blobs" "$T/calls.log" | grep -- "--public-access-prevention" | grep -q -- "--location US"' "$T/out"
+sed 's/^AUTH_USERS=.*/AUTH_USERS=some/' "$T/na.env" >"$T/na2.env"; BACKUP_ENV="$T/na2.env" bk status
+expect "a wrong AUTH_USERS is refused" '[ $? -ne 0 ] && grep -q "AUTH_USERS must be auto or none" "$T/out"' "$T/out"
+
 # --- the project wrapper ----------------------------------------------------------------------
 mkdir -p "$T/proj/backup-kit"
 cp "$HERE/../templates/backup-kit-wrapper.sh" "$T/proj/backup-kit/backup.sh"

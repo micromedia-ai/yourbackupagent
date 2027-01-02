@@ -36,6 +36,7 @@ FIRESTORE_DATABASES="${FIRESTORE_DATABASES:-auto}"
 STORAGE_BUCKETS="${STORAGE_BUCKETS:-auto}"
 STORAGE_MODE="${STORAGE_MODE:-full}"
 RTDB="${RTDB:-auto}"
+AUTH_USERS="${AUTH_USERS:-auto}"
 REGIONS="${REGIONS:-us-central1}"
 MANAGED_KEEP_DAYS="${MANAGED_KEEP_DAYS:-14}"
 MAX_AGE_HOURS="${MAX_AGE_HOURS:-26}"
@@ -183,6 +184,7 @@ for v in BACKUP_KEEP_DAYS OFFSITE_KEEP_DAYS MAX_AGE_HOURS RUN_TIMEOUT_MIN; do
   [[ "$x" =~ ^[1-9][0-9]{0,3}$ ]] || die "$v must be a whole number (got '$x')"
 done
 case "$STORAGE_MODE" in full|changed) ;; *) die "STORAGE_MODE must be full or changed (got '$STORAGE_MODE')" ;; esac
+case "$AUTH_USERS" in auto|none) ;; *) die "AUTH_USERS must be auto or none (got '$AUTH_USERS')" ;; esac
 [[ "$KEEP_MIN_SETS" =~ ^[1-9][0-9]{0,2}$ ]] || die "KEEP_MIN_SETS must be a whole number from 1 to 999 (got '$KEEP_MIN_SETS')"
 [ "$VAULT" = "0" ] || case "$CMD" in prune|delete) ;; *) die "--vault only goes with prune or delete" ;; esac
 [ "$VAULT" = "0" ] || [ -n "$OFFSITE_BUCKET" ] || die "--vault needs OFFSITE_BUCKET in $ENV_FILE"
@@ -479,6 +481,8 @@ cmd_setup() {
       roles/firebasehosting.viewer roles/firebase.viewer roles/cloudfunctions.viewer \
       roles/cloudscheduler.viewer roles/secretmanager.viewer roles/iam.securityReviewer \
       roles/serviceusage.serviceUsageConsumer; do
+    # Without Auth users there are no password hashes to read.
+    [ "$role" != "roles/firebaseauth.admin" ] || [ "$AUTH_USERS" != "none" ] || continue
     rrun gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$CI_SA" \
       --role="$role" --condition=None --quiet --format=none
   done
@@ -993,8 +997,10 @@ step_config() {
   grab firestore-indexes indexes
   grab firestore-field-overrides fields
   grab rules rules
-  grab auth-config authcfg
-  grab auth-providers idps
+  if [ "$AUTH_USERS" != "none" ]; then
+    grab auth-config authcfg
+    grab auth-providers idps
+  fi
   grab hosting hosting
   grab web-apps api GET "https://firebase.googleapis.com/v1beta1/projects/$p/webApps"
   grab functions functions_list
@@ -1035,6 +1041,11 @@ do_run() {
   bucket_exists_as "$BACKUP_BUCKET" gcloud || die "gs://$BACKUP_BUCKET does not exist (or no access). Run: backup-kit/backup.sh setup"
 
   for step in firestore storage auth rtdb config; do
+    if [ "$step" = "auth" ] && [ "$AUTH_USERS" = "none" ]; then
+      info "Auth users: not used by this project (AUTH_USERS=none)"
+      mset '.steps.auth = "not used"'
+      continue
+    fi
     if "step_$step" "$dest" 2>"$WORKDIR/step.err"; then
       cat "$WORKDIR/step.err" >&2
       mset --arg s "$step" '.steps[$s] = "ok"'
@@ -1164,7 +1175,8 @@ cmd_status() {
     fi
   fi
   info "Live counts"
-  say "  Auth users: $(auth_user_count "$PROJECT_ID" || echo '?')"
+  if [ "$AUTH_USERS" = "none" ]; then say "  Auth users: not used (AUTH_USERS=none)"
+  else say "  Auth users: $(auth_user_count "$PROJECT_ID" || echo '?')"; fi
 }
 
 # ---- prune / delete ---------------------------------------------------------
@@ -1380,7 +1392,8 @@ restore_into() {
     if ! bucket_exists_as "$tb" "${g[@]}"; then
       case "$tb" in
         *.firebasestorage.app) ensure_default_bucket "$who" "$target" || die "gs://$tb does not exist; turn on Storage in the Firebase console of $target" ;;
-        *) run "${g[@]}" storage buckets create "gs://$tb" --project "$target" --location US --uniform-bucket-level-access --quiet ;;
+        *) run "${g[@]}" storage buckets create "gs://$tb" --project "$target" --uniform-bucket-level-access --public-access-prevention --quiet \
+          --location "$(multi_region_for "$(jq -r '[.firestore[]?.location][0] // ""' "$m")")" ;;
       esac
     fi
     info "Storage $b -> gs://$tb"

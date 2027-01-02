@@ -5,7 +5,9 @@
 #   BACKUP_ENV_B64  the project's backup-kit/backup.env (from its repository)
 #   KIT_REF         the kit version that project pins
 #   LOG_DOC         the app's log line (log/<id>) to write the result to
-#   GH_TOKEN        (secret) read the kit repository, start the drill workflow
+#   GH_TOKEN        (secret) read the kit repository, start the drill workflow.
+#                   One token, or one per owner: "owner=token;owner2=token2"
+#                   (app/setup.sh org; same rules as app/functions/lib/github.js)
 #   ONBOARD_DOC     (only for "Set it up here") onboard/<id>: the repository,
 #                   its branch and a project owner's short-lived browser
 #                   sign-in (plus the vault owner's); read once, then deleted.
@@ -53,12 +55,29 @@ if [ -n "$ONBOARD_DOC" ]; then
   unset doc
 fi
 
-auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+# token_for OWNER: that owner's token, else the first one; a plain token as is.
+token_for() {
+  local want="${1,,}" part owner first=""
+  while IFS= read -r part; do
+    part="${part//[[:space:]]/}"
+    [ -n "$part" ] || continue
+    owner=""
+    if [[ "$part" =~ ^([A-Za-z0-9_.-]+)=(.+)$ ]]; then owner="${BASH_REMATCH[1],,}"; part="${BASH_REMATCH[2]}"; fi
+    [ -n "$first" ] || first="$part"
+    if [ -n "$owner" ] && [ "$owner" = "$want" ]; then printf '%s' "$part"; return; fi
+  done < <(tr ';' '\n' <<<"$GH_TOKEN")
+  printf '%s' "$first"
+}
+
+auth="$(printf 'x-access-token:%s' "$(token_for micromedia-ai)" | base64 -w0)"
 if ! git -c http.extraHeader="Authorization: Basic $auth" clone -q --depth 1 --branch "$REF" \
     https://github.com/micromedia-ai/yourbackupagent "$W/kit" 2>"$W/clone.err"; then
   report failed "could not fetch the kit at $REF"
   exit 1
 fi
+# From here on GH_TOKEN is the one token of the project repository's owner.
+REPO_OF="${ONBOARD_REPO:-$(sed -n 's/^REPO=//p' "$W/backup-kit/backup.env" | tail -n 1 | tr -d "\"' ")}"
+GH_TOKEN="$(token_for "${REPO_OF%%/*}")"
 export GH_TOKEN
 
 cd "$W" || exit 1

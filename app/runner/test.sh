@@ -27,6 +27,7 @@ printf '#!/bin/sh\nexit 0\n' >"$T/bin/gcloud"
 cat >"$T/bin/git" <<'S'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_T/git.log"
+for a in "$@"; do case "$a" in http.extraHeader=*) printf '%s' "${a##* }" | base64 -d >"$FAKE_T/git.auth" ;; esac; done
 dst="${*: -1}"; cp -r "$FAKE_KIT" "$dst"
 S
 chmod +x "$T/bin/"*
@@ -43,6 +44,20 @@ grep -q 'documents/log/abc?updateMask' "$T/patch.url" && echo "ok   the result g
 [ "$rc" != 0 ] && [ "$(jq -r .fields.status.stringValue "$T/patch.json")" = failed ] && echo "ok   a failing kit command is logged as failed" || { echo "FAIL failed"; fail=1; }
 LOG_DOC='log/../config/access' "$HERE/entry.sh" --help >"$T/out" 2>&1; rc=$?
 [ "$rc" = 2 ] && echo "ok   a log path outside log/ is refused" || { echo "FAIL logdoc"; fail=1; }
+
+# One token per owner: the kit is fetched with its owner's token, and the kit
+# gets the token of the project repository's owner.
+K3="$T/kit3"; cp -r "$KITREPO" "$K3"
+printf '#!/bin/sh\nprintf %%s "$GH_TOKEN" >"$FAKE_T/gh.seen"\n' >"$K3/kit/backup.sh"
+tokens() { # tokens NAME GH_TOKEN REPO want-for-kit want-for-project
+  rm -f "$T/gh.seen" "$T/git.auth"
+  FAKE_KIT="$K3" GH_TOKEN="$2" BACKUP_ENV_B64="$(printf 'PROJECT_ID=demo-app\nREPO=%s\n' "$3" | base64 -w0)" "$HERE/entry.sh" rebuild >"$T/out" 2>&1
+  if [ "$(cat "$T/git.auth")" = "x-access-token:$4" ] && [ "$(cat "$T/gh.seen")" = "$5" ] && ! grep -q 'tok[AB]' "$T/out"; then echo "ok   $1"; else echo "FAIL $1"; cat "$T/out"; fail=1; fi
+}
+tokens "two owners: each repository gets its owner's token" 'dagangilat=tokA;micromedia-ai=tokB' dagangilat/site tokB tokA
+tokens "two owners: a project next to the kit gets the same token" 'dagangilat=tokA;micromedia-ai=tokB' Micromedia-AI/site tokB tokB
+tokens "an owner without a token uses the first one" 'dagangilat=tokA;micromedia-ai=tokB' other/site tokB tokA
+tokens "a plain token works as before" tokA dagangilat/site tokA tokA
 
 # "Set it up here": the sign-in is read once, deleted, and handed to onboard.sh as files.
 K2="$T/kit2"; cp -r "$KITREPO" "$K2"

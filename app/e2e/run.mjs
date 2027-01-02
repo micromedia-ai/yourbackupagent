@@ -159,6 +159,16 @@ async function main() {
     await patchHealth(savedHealth);
     await page.locator('.pcard', { hasText: 'The newest run failed' }).waitFor({ timeout: 30000 });
     await page.screenshot({ path: `${SHOTS}/1-overview.png`, fullPage: true });
+    // A project the refresh has not read for over 30 hours is called out.
+    const patchRead = (at) => fetch(`${fnDoc}?updateMask.fieldPaths=refreshedAt`, { method: 'PATCH', headers: { authorization: 'Bearer owner', 'content-type': 'application/json' }, body: JSON.stringify({ fields: { refreshedAt: { timestampValue: at.toISOString() } } }) });
+    const staleNote = page.locator('.banner.warn', { hasText: 'Old numbers for' });
+    const fresh = await staleNote.count();
+    await patchRead(new Date(Date.now() - 6 * 86400000));
+    await staleNote.waitFor({ timeout: 30000 });
+    const staleText = await staleNote.textContent();
+    await patchRead(new Date());
+    await staleNote.waitFor({ state: 'detached', timeout: 30000 });
+    check('old numbers are called out on the overview, fresh ones are not', fresh === 0 && staleText.includes('Foundation Next') && staleText.includes('6 days ago'), JSON.stringify({ fresh, staleText }));
 
     await card.click();
     await page.getByRole('heading', { name: 'Foundation Next' }).waitFor();

@@ -122,6 +122,9 @@ export function Overview() {
   const ids = (projects || []).map((p) => p.projectId);
   const d = sets && projects ? daily(sets, ids) : null;
   const k = dayKeys(30);
+  // The nightly refresh failed silently once, and old numbers looked current.
+  const stale = (projects || []).filter((p) => Date.now() - (tsDate(p.refreshedAt)?.getTime() ?? Date.now()) > 30 * 3600000);
+  const oldest = (projects || []).map((p) => tsDate(p.refreshedAt)).filter((x): x is Date => !!x).sort((a, b) => a.getTime() - b.getTime())[0];
   return (
     <div className="stack">
       <div className="row between">
@@ -129,6 +132,7 @@ export function Overview() {
         <div className="row"><RefreshButton /></div>
       </div>
       {error && <p className="banner bad">{error}</p>}
+      {stale.length > 0 && <p className="banner warn" role="status">Old numbers for {stale.map((p) => p.label).join(', ')}: last read {ago(oldest)}. The nightly refresh has not finished since, so email alerts may be off too. This says nothing about the backups themselves. Press Refresh now.</p>}
       <Kpis />
       <DrillSlot />
       <div className="cards">
@@ -157,7 +161,7 @@ export function Overview() {
           <div className="row between"><h4>Latest actions</h4><a className="small" {...link('/log')}>Whole log</a></div>
           {log ? <LogList rows={log} compact /> : <p className="muted">Loading…</p>}
           {log && log.length === 0 && <p className="muted">Nothing yet.</p>}
-          <p className="small muted">Times are your local time. Latest refresh {when(tsDate(projects?.[0]?.refreshedAt))}.</p>
+          <p className="small muted">Times are your local time. Every project was read since {when(oldest)}.</p>
         </section>
       </div>
     </div>

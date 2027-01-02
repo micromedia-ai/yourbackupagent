@@ -30,20 +30,32 @@ async function api(method, url, body) {
   return res.data;
 }
 
+// eachObject(bucket, prefix, fn): fn(name, bytes) for every object, one page at
+// a time. Keeping whole listings of every project in memory at once ran the
+// nightly refresh out of its 512 MiB, so callers keep totals only.
+async function eachObject(bucket, prefix, fn) {
+  let query = { prefix, autoPaginate: false, maxResults: 1000, fields: 'items(name,size),nextPageToken' };
+  while (query) {
+    const [files, next] = await storage.bucket(bucket).getFiles(query);
+    // With `fields` the library hands back plain { name, size } objects.
+    for (const f of files) fn(f.name, Number(f.size || 0));
+    query = next;
+  }
+}
+
 // listSets(bucket, known) -> [summary]. known: Map id -> earlier summary;
 // a finished set whose size has not changed is not read again.
 export async function listSets(bucket, known = new Map()) {
-  const [files] = await storage.bucket(bucket).getFiles({ prefix: 'runs/', autoPaginate: true });
   const runs = new Map();
-  for (const f of files) {
-    const m = f.name.match(/^runs\/([0-9]{8}T[0-9]{6}Z)\/(.+)$/);
-    if (!m || !RUN_ID.test(m[1])) continue;
+  await eachObject(bucket, 'runs/', (name, size) => {
+    const m = name.match(/^runs\/([0-9]{8}T[0-9]{6}Z)\/(.+)$/);
+    if (!m || !RUN_ID.test(m[1])) return;
     const r = runs.get(m[1]) || { bytes: 0, objects: 0, hasManifest: false };
-    r.bytes += Number(f.metadata.size || 0);
+    r.bytes += size;
     r.objects += 1;
     if (m[2] === 'manifest.json') r.hasManifest = true;
     runs.set(m[1], r);
-  }
+  });
   const out = [];
   for (const [id, listing] of runs) {
     const old = known.get(id);
@@ -70,14 +82,14 @@ export async function listSets(bucket, known = new Map()) {
 // with its manifest counts and drill result (archives.js). A missing bucket
 // (e.g. no EU archives yet) is an empty list.
 export async function listArchives(bucket) {
-  let files;
+  const files = [];
   try {
-    [files] = await storage.bucket(bucket).getFiles({ prefix: 'archive/', autoPaginate: true });
+    await eachObject(bucket, 'archive/', (name, size) => files.push({ name, size }));
   } catch (e) {
     if (e && e.code === 404) return [];
     throw e;
   }
-  const groups = groupArchives(files.map((f) => ({ name: f.name, size: f.metadata.size })));
+  const groups = groupArchives(files);
   const json = async (name) => {
     try { const [buf] = await storage.bucket(bucket).file(name).download(); return JSON.parse(buf.toString('utf8')); } catch { return null; }
   };
@@ -102,8 +114,9 @@ export async function restoreNote(bucket, project, id) {
 // storeBytes(bucket): size of the shared file store (files/) that sets in
 // changed-files mode (STORAGE_MODE=changed) refer to.
 export async function storeBytes(bucket) {
-  const [files] = await storage.bucket(bucket).getFiles({ prefix: 'files/', autoPaginate: true });
-  return files.reduce((a, f) => a + Number(f.metadata.size || 0), 0);
+  let total = 0;
+  await eachObject(bucket, 'files/', (_name, size) => { total += size; });
+  return total;
 }
 
 export async function deleteSet(bucket, id) {

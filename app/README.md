@@ -11,7 +11,7 @@ dagan.gilat@gmail.com. Plan with mockups: https://claude.ai/artifact/9TFSVbWkZYs
 | Part | Where | What |
 |---|---|---|
 | Web app | `src/` (React, Firebase Hosting) | Pages: Overview, a project's sets, Log, Reports, Settings, Protect. Reads Firestore; changes go through the API. |
-| API | `functions/` (Cloud Functions, Node 22) | Runs as the runner account. Reads each project's `backup-kit/backup.env` from GitHub, lists sets in its backup bucket and the vault, deletes sets, starts GitHub workflows and the runner job, opens pull requests. Refreshes every night at 05:30 UTC. |
+| API | `functions/` (Cloud Functions, Node 22) | Runs as the runner account. Reads each project's `backup-kit/backup.env` from GitHub, lists sets in its backup bucket and the vault, deletes sets, starts GitHub workflows and the runner job, opens pull requests. Refreshes every night at 05:30 UTC, two projects at a time; the overview says so when a project has not been read for 30 hours. |
 | Runner job | `runner/` (Cloud Run job `kit-runner`) | Runs the project's pinned `kit/backup.sh` for rebuild drills and drill-project wipes, and writes the result to the log. |
 | Data | Firestore | `projects/{id}` (+ `sets/{runId}`), `log/{id}`, `drill/slot`, `config/settings`, `config/access`. Rules: people on `config/access` read; nobody writes from the browser. |
 
